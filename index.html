@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f513d">
+  <title>ماسح QR - رجال الفجر</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    :root{--green:#0f513d;--deep:#092f25;--gold:#c9a34a;--cream:#f7f5ef;--ink:#20352e;--muted:#718078}
+    *{box-sizing:border-box}
+    body{margin:0;padding:18px;background:var(--cream);color:var(--ink);font-family:'Tajawal',sans-serif}
+    .wrap{max-width:560px;margin:0 auto}
+    .hero{background:linear-gradient(130deg,var(--deep),var(--green));color:white;padding:22px;border-radius:0 0 24px 24px;text-align:center;margin:-18px -18px 20px}
+    .mosque{font-size:36px;color:#e5c777}
+    h1{font-size:25px;margin:4px 0}
+    .sub{color:#d8e7df;font-size:14px}
+    .card{background:white;border:1px solid #e4e9e5;border-radius:20px;padding:18px;box-shadow:0 8px 26px #173c2b0a}
+    #reader{width:100%;overflow:hidden;border-radius:15px}
+    .btn{display:block;width:100%;border:0;border-radius:13px;padding:13px 18px;background:var(--green);color:white;font:700 17px 'Tajawal';margin-top:14px}
+    .btn.secondary{background:#edf3ef;color:var(--green)}
+    .note{font-size:13px;line-height:1.8;color:var(--muted);margin-top:12px}
+    .status{margin-top:14px;padding:13px;border-radius:13px;background:#f1f5f2;line-height:1.8;text-align:center;min-height:48px}
+    .status.ok{background:#e8f3ed;color:#17633f}
+    .status.err{background:#fff0ef;color:#a83d39}
+    .hidden{display:none!important}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="mosque">🕌</div>
+      <h1>رجال الفجر</h1>
+      <div class="sub">ماسح رموز الحضور</div>
+    </header>
+    <main class="card">
+      <div id="reader"></div>
+      <button id="startBtn" class="btn" type="button">تشغيل الكاميرا</button>
+      <div id="status" class="status">جارٍ تهيئة الكاميرا...</div>
+      <p class="note">اسمح لمتصفح Chrome باستخدام الكاميرا عند ظهور نافذة الإذن. بعد قراءة الرمز، يُرسل إلى تطبيق رجال الفجر للتحقق من الطالب وتسجيل الحضور.</p>
+      <button id="closeBtn" class="btn secondary" type="button">إغلاق الماسح</button>
+    </main>
+  </div>
+
+<script>
+(function(){
+  const statusEl = document.getElementById('status');
+  const startBtn = document.getElementById('startBtn');
+  const closeBtn = document.getElementById('closeBtn');
+  let qrScanner = null;
+  let busy = false;
+
+  function status(message, kind){
+    statusEl.textContent = message;
+    statusEl.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function sendResult(data){
+    if (!window.opener || window.opener.closed) {
+      status('تعذر الاتصال بتطبيق رجال الفجر. أغلق هذه الصفحة وافتح الماسح من واجهة المعلم.', 'err');
+      return;
+    }
+    window.opener.postMessage(data, '*');
+  }
+
+  async function stopCamera(){
+    if (qrScanner) {
+      try { await qrScanner.stop(); } catch(e) {}
+      try { qrScanner.clear(); } catch(e) {}
+      qrScanner = null;
+    }
+  }
+
+  async function startCamera(){
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      status('الكاميرا غير متاحة. تأكد من فتح صفحة الماسح عبر HTTPS وفي متصفح Chrome.', 'err');
+      return;
+    }
+    if (!window.opener || window.opener.closed) {
+      status('افتح هذه الصفحة من زر «فتح ماسح QR» داخل واجهة المعلم.', 'err');
+      return;
+    }
+    if (!window.Html5Qrcode) {
+      status('تعذر تحميل مكتبة قراءة QR. تحقق من اتصال الإنترنت ثم أعد المحاولة.', 'err');
+      return;
+    }
+
+    startBtn.disabled = true;
+    status('يرجى السماح باستخدام الكاميرا إذا ظهرت نافذة Chrome...');
+    try {
+      // طلب صريح من صفحة مستقلة ذات أصل HTTPS، خارج HTML Service sandbox.
+      const permissionStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      permissionStream.getTracks().forEach(track => track.stop());
+
+      qrScanner = new Html5Qrcode('reader');
+      await qrScanner.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 240, height: 240 } },
+        async decodedText => {
+          if (busy) return;
+          busy = true;
+          try { await qrScanner.pause(true); } catch(e) {}
+          status('تمت قراءة الرمز. جارٍ التحقق وتسجيل الحضور...', '');
+          sendResult({ type: 'RIJAL_FAJR_QR_SCANNED', token: decodedText });
+        },
+        () => {}
+      );
+      status('الكاميرا تعمل. وجّهها نحو رمز QR الخاص بالطالب.', 'ok');
+    } catch(error) {
+      let message = 'تعذر تشغيل الكاميرا.';
+      if (error && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError')) {
+        message = 'لم يتم منح إذن الكاميرا. اسمح لـ Chrome باستخدام الكاميرا من نافذة الإذن أو إعدادات الموقع.';
+      } else if (error && error.name === 'NotFoundError') {
+        message = 'لم يتم العثور على كاميرا في هذا الجهاز.';
+      } else if (error && error.name === 'NotReadableError') {
+        message = 'الكاميرا مستخدمة من تطبيق آخر. أغلق التطبيقات الأخرى التي تستخدمها.';
+      } else if (error && error.message) {
+        message = 'تعذر تشغيل الكاميرا: ' + error.message;
+      }
+      status(message, 'err');
+    } finally {
+      startBtn.disabled = false;
+    }
+  }
+
+  window.addEventListener('message', async event => {
+    if (event.source !== window.opener || !event.data || event.data.type !== 'RIJAL_FAJR_SCAN_RESULT') return;
+    if (event.data.ok) {
+      status(event.data.message + ' — ' + (event.data.date || ''), 'ok');
+    } else {
+      status(event.data.message || 'تعذر تسجيل الحضور.', 'err');
+    }
+    busy = false;
+    if (qrScanner) {
+      try { await qrScanner.resume(); } catch(e) {}
+    }
+  });
+
+  startBtn.addEventListener('click', startCamera);
+  closeBtn.addEventListener('click', async () => {
+    await stopCamera();
+    window.close();
+    if (!window.closed) status('يمكنك إغلاق علامة التبويب والعودة إلى تطبيق رجال الفجر.');
+  });
+
+  // المحاولة التلقائية عند فتح الصفحة؛ ويبقى زر التشغيل متاحاً إذا لم يبدأ الطلب.
+  window.addEventListener('load', () => {
+    if (window.opener && !window.opener.closed) startCamera();
+    else status('افتح الماسح من داخل واجهة المعلم في تطبيق رجال الفجر.', 'err');
+  });
+})();
+</script>
+</body>
+</html>
