@@ -7,7 +7,7 @@
   <title>ماسح QR - رجال الفجر</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
-  <script src="https://unpkg.com/html5-qrcode"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode"></script>
   <style>
     :root{--green:#0f513d;--deep:#092f25;--gold:#c9a34a;--cream:#f7f5ef;--ink:#20352e;--muted:#718078}
     *{box-sizing:border-box}
@@ -64,7 +64,7 @@
       status('تعذر الاتصال بتطبيق رجال الفجر. أغلق هذه الصفحة وافتح الماسح من واجهة المعلم.', 'err');
       return;
     }
-    window.opener.postMessage(data, 'https://script.google.com');
+    window.opener.postMessage(data, parentOrigin || '*');
   }
 
   async function stopCamera(){
@@ -92,13 +92,8 @@
     startBtn.disabled = true;
     status('يرجى السماح باستخدام الكاميرا إذا ظهرت نافذة Chrome...');
     try {
-      // طلب صريح من صفحة مستقلة ذات أصل HTTPS، خارج HTML Service sandbox.
-      const permissionStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false
-      });
-      permissionStream.getTracks().forEach(track => track.stop());
-
+      // Html5Qrcode.start يطلب إذن الكاميرا مباشرة؛ لا نفتح تدفقاً مؤقتاً
+      // ثم نغلقه، لأن ذلك يسبب تأخيراً قبل تشغيل الماسح.
       qrScanner = new Html5Qrcode('reader');
       await qrScanner.start(
         { facingMode: 'environment' },
