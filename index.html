@@ -51,6 +51,8 @@
   const closeBtn = document.getElementById('closeBtn');
   let qrScanner = null;
   let busy = false;
+  const parentOrigin = new URLSearchParams(window.location.search).get('parentOrigin') || '';
+  const allowedParentOrigins = ['https://script.google.com', 'https://script.googleusercontent.com'];
 
   function status(message, kind){
     statusEl.textContent = message;
@@ -62,7 +64,7 @@
       status('تعذر الاتصال بتطبيق رجال الفجر. أغلق هذه الصفحة وافتح الماسح من واجهة المعلم.', 'err');
       return;
     }
-    window.opener.postMessage(data, '*');
+    window.opener.postMessage(data, 'https://script.google.com');
   }
 
   async function stopCamera(){
@@ -129,7 +131,7 @@
   }
 
   window.addEventListener('message', async event => {
-    if (event.source !== window.opener || !event.data || event.data.type !== 'RIJAL_FAJR_SCAN_RESULT') return;
+    if (event.source !== window.opener || (parentOrigin && event.origin !== parentOrigin) || !event.data || event.data.type !== 'RIJAL_FAJR_SCAN_RESULT') return;
     if (event.data.ok) {
       status(event.data.message + ' — ' + (event.data.date || ''), 'ok');
     } else {
