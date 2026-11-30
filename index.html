@@ -51,8 +51,8 @@
   const closeBtn = document.getElementById('closeBtn');
   let qrScanner = null;
   let busy = false;
-  const parentOrigin = new URLSearchParams(window.location.search).get('parentOrigin') || '';
-  const allowedParentOrigins = ['https://script.google.com', 'https://script.googleusercontent.com'];
+  let pendingTimer = null;
+  const session = new URLSearchParams(window.location.search).get('session') || '';
 
   function status(message, kind){
     statusEl.textContent = message;
@@ -61,13 +61,17 @@
 
   function sendResult(data){
     if (!window.opener || window.opener.closed) {
-      status('تعذر الاتصال بتطبيق رجال الفجر. أغلق هذه الصفحة وافتح الماسح من واجهة المعلم.', 'err');
-      return;
+      status('انقطع الاتصال بتطبيق رجال الفجر. أغلق الماسح وافتحه مجدداً من واجهة المعلم.', 'err');
+      busy = false;
+      return false;
     }
-    window.opener.postMessage(data, parentOrigin || '*');
+    // عنوان Google Apps Script قد يتغير بعد التحويل؛ التطبيق يتحقق من أصل GitHub والجلسة.
+    window.opener.postMessage({...data, session:session}, '*');
+    return true;
   }
 
   async function stopCamera(){
+    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
     if (qrScanner) {
       try { await qrScanner.stop(); } catch(e) {}
       try { qrScanner.clear(); } catch(e) {}
@@ -76,8 +80,12 @@
   }
 
   async function startCamera(){
+    if (!session) {
+      status('افتح الماسح من زر واجهة المعلم داخل تطبيق رجال الفجر.', 'err');
+      return;
+    }
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      status('الكاميرا غير متاحة. تأكد من فتح صفحة الماسح عبر HTTPS وفي متصفح Chrome.', 'err');
+      status('الكاميرا غير متاحة. افتح الصفحة عبر HTTPS باستخدام Chrome.', 'err');
       return;
     }
     if (!window.opener || window.opener.closed) {
@@ -85,36 +93,43 @@
       return;
     }
     if (!window.Html5Qrcode) {
-      status('تعذر تحميل مكتبة قراءة QR. تحقق من اتصال الإنترنت ثم أعد المحاولة.', 'err');
+      status('تعذر تحميل مكتبة قراءة QR. تحقق من الإنترنت ثم أعد المحاولة.', 'err');
       return;
     }
+    if (qrScanner) return;
 
     startBtn.disabled = true;
     status('يرجى السماح باستخدام الكاميرا إذا ظهرت نافذة Chrome...');
     try {
-      // Html5Qrcode.start يطلب إذن الكاميرا مباشرة؛ لا نفتح تدفقاً مؤقتاً
-      // ثم نغلقه، لأن ذلك يسبب تأخيراً قبل تشغيل الماسح.
       qrScanner = new Html5Qrcode('reader');
       await qrScanner.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 240, height: 240 } },
+        {facingMode:'environment'},
+        {fps:12, qrbox:{width:250,height:250}},
         async decodedText => {
           if (busy) return;
           busy = true;
           try { await qrScanner.pause(true); } catch(e) {}
-          status('تمت قراءة الرمز. جارٍ التحقق وتسجيل الحضور...', '');
-          sendResult({ type: 'RIJAL_FAJR_QR_SCANNED', token: decodedText });
+          status('تمت قراءة الرمز. جارٍ إرسال طلب التسجيل...');
+          if (!sendResult({type:'RIJAL_FAJR_QR_SCANNED', token:decodedText})) return;
+
+          if (pendingTimer) clearTimeout(pendingTimer);
+          pendingTimer = setTimeout(async () => {
+            status('لم يصل رد التطبيق. تحقق من بقاء تطبيق رجال الفجر مفتوحاً ثم أعد المحاولة.', 'err');
+            busy = false;
+            if (qrScanner) { try { await qrScanner.resume(); } catch(e) {} }
+          }, 15000);
         },
         () => {}
       );
       status('الكاميرا تعمل. وجّهها نحو رمز QR الخاص بالطالب.', 'ok');
     } catch(error) {
+      qrScanner = null;
       let message = 'تعذر تشغيل الكاميرا.';
-      if (error && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError')) {
-        message = 'لم يتم منح إذن الكاميرا. اسمح لـ Chrome باستخدام الكاميرا من نافذة الإذن أو إعدادات الموقع.';
-      } else if (error && error.name === 'NotFoundError') {
+      if (error && (error.name==='NotAllowedError' || error.name==='PermissionDeniedError')) {
+        message = 'لم يتم منح إذن الكاميرا. اسمح لـ Chrome باستخدام الكاميرا من إعدادات الموقع.';
+      } else if (error && error.name==='NotFoundError') {
         message = 'لم يتم العثور على كاميرا في هذا الجهاز.';
-      } else if (error && error.name === 'NotReadableError') {
+      } else if (error && error.name==='NotReadableError') {
         message = 'الكاميرا مستخدمة من تطبيق آخر. أغلق التطبيقات الأخرى التي تستخدمها.';
       } else if (error && error.message) {
         message = 'تعذر تشغيل الكاميرا: ' + error.message;
@@ -126,16 +141,20 @@
   }
 
   window.addEventListener('message', async event => {
-    if (event.source !== window.opener || (parentOrigin && event.origin !== parentOrigin) || !event.data || event.data.type !== 'RIJAL_FAJR_SCAN_RESULT') return;
-    if (event.data.ok) {
-      status(event.data.message + ' — ' + (event.data.date || ''), 'ok');
-    } else {
-      status(event.data.message || 'تعذر تسجيل الحضور.', 'err');
+    if (event.source !== window.opener) return;
+    if (!event.data || event.data.type !== 'RIJAL_FAJR_SCAN_RESULT') return;
+    if (event.data.session !== session) return;
+
+    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+    if (event.data.pending) {
+      status(event.data.message || 'جارٍ التحقق وتسجيل الحضور...');
+      return;
     }
+
+    status(event.data.message || (event.data.ok ? 'تم تسجيل الحضور.' : 'تعذر تسجيل الحضور.'),
+           event.data.ok ? 'ok' : 'err');
     busy = false;
-    if (qrScanner) {
-      try { await qrScanner.resume(); } catch(e) {}
-    }
+    if (qrScanner) { try { await qrScanner.resume(); } catch(e) {} }
   });
 
   startBtn.addEventListener('click', startCamera);
@@ -145,10 +164,9 @@
     if (!window.closed) status('يمكنك إغلاق علامة التبويب والعودة إلى تطبيق رجال الفجر.');
   });
 
-  // المحاولة التلقائية عند فتح الصفحة؛ ويبقى زر التشغيل متاحاً إذا لم يبدأ الطلب.
   window.addEventListener('load', () => {
     if (window.opener && !window.opener.closed) startCamera();
-    else status('افتح الماسح من داخل واجهة المعلم في تطبيق رجال الفجر.', 'err');
+    else status('افتح الماسح من زر «فتح ماسح QR» داخل واجهة المعلم.', 'err');
   });
 })();
 </script>
